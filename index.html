@@ -673,8 +673,8 @@
         <div class="section-title" style="color:#1e3a8a;">
           <span>🛡️ 휴지통 직접 비우기 &amp; 용량 확인</span>
           <div class="chip-group">
-            <a class="btn btn-outline btn-sm" href="https://mail.google.com/mail/u/0/#trash" target="_blank" style="text-decoration:none;">Gmail 휴지통 열기 ↗</a>
-            <a class="btn btn-outline btn-sm" href="https://one.google.com/storage" target="_blank" style="text-decoration:none;">Google 용량 확인 ↗</a>
+            <a class="btn btn-outline btn-sm" href="https://mail.google.com/mail/u/0/#trash" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Gmail 휴지통 열기 ↗</a>
+            <a class="btn btn-outline btn-sm" href="https://one.google.com/storage" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Google 용량 확인 ↗</a>
           </div>
         </div>
         <div class="help-text" style="color:#1e40af;">
@@ -1089,7 +1089,8 @@
     function escapeHtml(s) {
       return String(s || '')
         .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     }
 
     function showToast(msg) {
@@ -1125,7 +1126,45 @@
       }
     }
 
+    function bindDelegatedEvents() {
+      if (window._delegatedBound) return;
+      window._delegatedBound = true;
+
+      document.getElementById('accountsGrid').addEventListener('click', e => {
+        const card = e.target.closest('[data-acc-id]');
+        if (card) toggleAccountFilter(card.dataset.accId);
+      });
+
+      document.getElementById('topSenders').addEventListener('click', e => {
+        const pill = e.target.closest('[data-sender-idx]');
+        if (pill) selectTopSender(Number(pill.dataset.senderIdx));
+      });
+
+      ['dailyList', 'storageList'].forEach(listId => {
+        const listEl = document.getElementById(listId);
+        listEl.addEventListener('change', e => {
+          const chk = e.target.closest('.mail-check');
+          if (chk) toggleCheck(chk.dataset.listType, chk.dataset.itemKey, chk.checked);
+        });
+        listEl.addEventListener('click', e => {
+          const btn = e.target.closest('[data-whitelist-email]');
+          if (btn) quickWhitelist(btn.dataset.whitelistEmail);
+        });
+      });
+
+      document.getElementById('workersForm').addEventListener('click', e => {
+        const btn = e.target.closest('[data-worker-action]');
+        if (!btn) return;
+        const idx = Number(btn.dataset.workerIdx);
+        const action = btn.dataset.workerAction;
+        if (action === 'copy') copyWorkerSecret(idx);
+        else if (action === 'regen') regenWorkerSecret(idx);
+        else if (action === 'test') testWorker(idx);
+      });
+    }
+
     async function loadDashboardData() {
+      bindDelegatedEvents();
       initHourOptions();
       try {
         const data = await runGas('apiGetBootstrap');
@@ -1138,6 +1177,7 @@
     }
 
     async function initApp() {
+      bindDelegatedEvents();
       if (!initCredentialsFromUrl()) {
         showPinGateError('전용 링크가 필요합니다', '보안을 위해 비밀 키가 없는 접속은 차단됩니다. 카카오톡 알림의 [확인 및 삭제하기] 버튼으로 열어주세요.');
         return;
@@ -1193,18 +1233,22 @@
             '<div class="quota-row"><span>전체 메일 약 ' + totalMsg + '통</span><strong>' +
             (trashEst > 0 ? ('휴지통 ' + trashEst + '+') : '휴지통 비어있음') + '</strong></div>';
         }
-        return '<div class="account-card' + active + '" onclick="toggleAccountFilter(\'' + escapeHtml(acc.id) + '\')">' +
+        return '<div class="account-card' + active + '" data-acc-id="' + escapeHtml(acc.id) + '">' +
           '<div class="acc-head"><span class="acc-alias"><span class="dot ' + (acc.connected ? 'on' : 'off') + '"></span>' + escapeHtml(acc.alias) + '</span>' +
           (state.selectedAccountFilter === acc.id ? '<span class="badge badge-acc">필터 중</span>' : '') + '</div>' +
           '<div class="acc-email">' + escapeHtml(acc.email || '') + '</div>' +
           statsHtml + '</div>';
       }).join('');
 
-      // Populate settings
+      // Populate settings (시크릿은 마스킹 상태만 표시, 평문 미노출)
       const set = b.settings || {};
       document.getElementById('setRedirectUri').value = (b.kakaoStatus && b.kakaoStatus.redirectUri) || b.webAppUrl || INITIAL_WEB_APP_URL || '';
       document.getElementById('setKakaoKey').value = set.kakaoRestApiKey || '';
-      document.getElementById('setKakaoSecret').value = set.kakaoClientSecret || '';
+      const kakaoSecretInput = document.getElementById('setKakaoSecret');
+      kakaoSecretInput.value = '';
+      kakaoSecretInput.placeholder = set.hasKakaoClientSecret
+        ? ('저장됨 (' + (set.kakaoClientSecretMask || '••••') + ') — 유지하려면 비워두세요')
+        : '사용 안 함이면 비워두세요';
 
       const kBadge = document.getElementById('kakaoBadge');
       if (b.kakaoStatus && b.kakaoStatus.connected) {
@@ -1230,27 +1274,35 @@
       document.getElementById('setMainAlias').value = set.mainAlias || '계정 1 (메인)';
       document.getElementById('mainEmailLabel').textContent = set.mainEmail || '';
       document.getElementById('setAiEnabled').checked = Boolean(set.aiEnabled);
-      document.getElementById('setGeminiKey').value = set.geminiApiKey || '';
+      const geminiKeyInput = document.getElementById('setGeminiKey');
+      geminiKeyInput.value = '';
+      geminiKeyInput.placeholder = set.hasGeminiApiKey
+        ? ('저장됨 (' + (set.geminiApiKeyMask || '••••') + ') — 유지하려면 비워두세요')
+        : 'AIza...';
       document.getElementById('setGeminiModel').value = set.geminiModel || 'gemini-2.5-flash';
       document.getElementById('setWhitelist').value = (set.whitelistSenders || []).join('\n');
       document.getElementById('setProtectedKeywords').value = (set.protectedKeywords || []).join(', ');
 
-      // Workers form
+      // Workers form (워커 시크릿 평문 미노출, 1회 발급 지원)
       const wf = document.getElementById('workersForm');
-      wf.innerHTML = (set.workers || []).map((w, idx) =>
-        '<div class="worker-box" data-worker-idx="' + idx + '">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">' +
-        '<strong style="font-size:13px;">서브 계정 #' + (idx + 2) + '</strong>' +
-        '<label style="display:flex;align-items:center;gap:5px;font-size:12px;margin:0;cursor:pointer;">' +
-        '<input type="checkbox" class="wk-enabled" ' + (w.enabled ? 'checked' : '') + '> 활성화</label></div>' +
-        '<div class="field"><label>별칭</label><input class="input wk-alias" value="' + escapeHtml(w.alias) + '" placeholder="예: 쇼핑용 메일"></div>' +
-        '<div class="field"><label>워커 웹 앱 URL (끝이 /exec 로 끝나는 주소)</label><input class="input wk-url" value="' + escapeHtml(w.url) + '" placeholder="https://script.google.com/macros/s/.../exec"></div>' +
-        '<div class="field"><label>공유 비밀 키 (서브 계정 Worker.gs에 그대로 붙여넣기)</label>' +
-        '<div class="input-row"><input class="input wk-secret" id="wkSecret_' + idx + '" value="' + escapeHtml(w.secret) + '">' +
-        '<button class="btn btn-outline btn-sm" onclick="copyText(\'wkSecret_' + idx + '\')">복사</button></div></div>' +
-        '<button class="btn btn-outline btn-sm" onclick="testWorker(' + idx + ')">🔌 연결 테스트</button>' +
-        '</div>'
-      ).join('');
+      wf.innerHTML = (set.workers || []).map((w, idx) => {
+        const secretPh = w.hasSecret
+          ? ('저장됨 (' + (w.secretMask || '••••') + ') — 유지하려면 비워두세요')
+          : '새 키 발급을 누르거나 직접 입력';
+        return '<div class="worker-box" data-worker-idx="' + idx + '" data-worker-id="' + escapeHtml(w.id || ('worker_' + (idx + 1))) + '">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">' +
+          '<strong style="font-size:13px;">서브 계정 #' + (idx + 2) + '</strong>' +
+          '<label style="display:flex;align-items:center;gap:5px;font-size:12px;margin:0;cursor:pointer;">' +
+          '<input type="checkbox" class="wk-enabled" ' + (w.enabled ? 'checked' : '') + '> 활성화</label></div>' +
+          '<div class="field"><label>별칭</label><input class="input wk-alias" value="' + escapeHtml(w.alias) + '" placeholder="예: 쇼핑용 메일"></div>' +
+          '<div class="field"><label>워커 웹 앱 URL (https://script.google.com/macros/s/.../exec)</label><input class="input wk-url" value="' + escapeHtml(w.url) + '" placeholder="https://script.google.com/macros/s/.../exec"></div>' +
+          '<div class="field"><label>공유 비밀 키 (서브 계정 프로젝트 설정 &gt; 스크립트 속성 WORKER_SECRET에 등록)</label>' +
+          '<div class="input-row"><input class="input wk-secret" type="password" id="wkSecret_' + idx + '" value="" placeholder="' + escapeHtml(secretPh) + '">' +
+          '<button type="button" class="btn btn-outline btn-sm" data-worker-action="regen" data-worker-idx="' + idx + '">🔑 새 키 발급</button>' +
+          '<button type="button" class="btn btn-outline btn-sm" data-worker-action="copy" data-worker-idx="' + idx + '">복사</button></div></div>' +
+          '<button type="button" class="btn btn-outline btn-sm" data-worker-action="test" data-worker-idx="' + idx + '">🔌 연결 테스트</button>' +
+          '</div>';
+      }).join('');
     }
 
     function toggleAccountFilter(accId) {
@@ -1462,7 +1514,7 @@
       }
       wrap.classList.remove('hidden');
       box.innerHTML = state.topSenders.map((s, idx) =>
-        '<button class="sender-pill" onclick="selectTopSender(' + idx + ')">' +
+        '<button type="button" class="sender-pill" data-sender-idx="' + idx + '">' +
         '<strong>' + escapeHtml(s.senderName || s.senderEmail) + '</strong>' +
         '<span>' + s.count + '건 · ' + formatBytes(s.totalBytes) + '</span></button>'
       ).join('');
@@ -1509,7 +1561,7 @@
         : '';
 
       return '<div class="mail-item ' + (isChecked ? 'checked' : '') + (it.protected ? ' protected' : '') + '">' +
-        '<input type="checkbox" class="mail-check" ' + (isChecked ? 'checked' : '') + ' onchange="toggleCheck(\'' + listType + '\',\'' + escapeHtml(key) + '\', this.checked)">' +
+        '<input type="checkbox" class="mail-check" ' + (isChecked ? 'checked' : '') + ' data-list-type="' + escapeHtml(listType) + '" data-item-key="' + escapeHtml(key) + '">' +
         '<div class="mail-body">' +
         '<div class="mail-meta">' +
         '<span class="badge badge-acc">' + escapeHtml(it.accountAlias) + '</span>' +
@@ -1518,7 +1570,7 @@
         '<span>' + escapeHtml(it.dateStr || it.fullDateStr) + '</span></div>' +
         '<div class="mail-sender"><span>' + escapeHtml(it.senderName || it.senderEmail) + '</span>' +
         (!it.protected && it.senderEmail
-          ? '<button class="shield-btn" onclick="quickWhitelist(\'' + escapeHtml(it.senderEmail) + '\')">🛡️ 항상 보관</button>'
+          ? '<button type="button" class="shield-btn" data-whitelist-email="' + escapeHtml(it.senderEmail) + '">🛡️ 항상 보관</button>'
           : '') +
         '</div>' +
         '<div class="mail-subject">' + escapeHtml(it.subject) + '</div>' +
@@ -1641,7 +1693,7 @@
       const workers = [];
       document.querySelectorAll('#workersForm .worker-box').forEach((box, idx) => {
         workers.push({
-          id: 'worker_' + (idx + 1),
+          id: box.dataset.workerId || ('worker_' + (idx + 1)),
           alias: box.querySelector('.wk-alias').value.trim() || ('계정 ' + (idx + 2)),
           url: box.querySelector('.wk-url').value.trim(),
           secret: box.querySelector('.wk-secret').value.trim(),
@@ -1690,9 +1742,46 @@
       }
     }
 
+    function copyWorkerSecret(idx) {
+      const el = document.getElementById('wkSecret_' + idx);
+      if (!el || !el.value.trim()) {
+        showToast('보안을 위해 저장된 비밀 키는 다시 표시되지 않습니다. 변경 시 [🔑 새 키 발급]을 눌러주세요.');
+        return;
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(el.value.trim());
+      } else {
+        el.type = 'text';
+        el.select();
+        document.execCommand('copy');
+      }
+      showToast('📋 새 공유 비밀 키가 복사되었습니다!');
+    }
+
+    async function regenWorkerSecret(idx) {
+      const box = document.querySelector('#workersForm .worker-box[data-worker-idx="' + idx + '"]');
+      if (!box) return;
+      const workerId = box.dataset.workerId || ('worker_' + (idx + 1));
+      try {
+        const res = await runGas('apiRegenerateWorkerSecret', workerId);
+        if (res && res.ok && res.secret) {
+          const el = document.getElementById('wkSecret_' + idx);
+          el.type = 'text';
+          el.value = res.secret;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(res.secret);
+          }
+          showToast('🔑 새 키 발급 & 복사 완료! (지금 1회만 표시되니 워커 스크립트 속성에 저장하세요)');
+        }
+      } catch (e) {
+        showToast('⚠️ 키 발급 실패: ' + e.message);
+      }
+    }
+
     async function testWorker(idx) {
       const box = document.querySelector('#workersForm .worker-box[data-worker-idx="' + idx + '"]');
       const cfg = {
+        id: box.dataset.workerId || ('worker_' + (idx + 1)),
         url: box.querySelector('.wk-url').value.trim(),
         secret: box.querySelector('.wk-secret').value.trim()
       };
@@ -1706,19 +1795,22 @@
     }
 
     async function connectKakao() {
-      // 먼저 현재 입력한 REST API 키 저장
       const key = document.getElementById('setKakaoKey').value.trim();
       if (!key) {
         showToast('먼저 카카오 REST API 키를 입력해 주세요.');
         return;
       }
       await saveSettings();
-      const authUrl = state.bootstrap && state.bootstrap.kakaoStatus && state.bootstrap.kakaoStatus.authUrl;
-      if (!authUrl) {
-        showToast('웹 앱 배포 URL을 확인할 수 없습니다.');
-        return;
+      try {
+        const res = await runGas('apiCreateKakaoAuthUrl');
+        if (!res || !res.ok || !res.authUrl) {
+          showToast((res && res.message) || '카카오 인증 URL을 생성할 수 없습니다.');
+          return;
+        }
+        window.open(res.authUrl, '_blank', 'noopener,noreferrer');
+      } catch (e) {
+        showToast('⚠️ ' + e.message);
       }
-      window.open(authUrl, '_blank');
     }
 
     async function sendTestKakao() {
