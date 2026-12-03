@@ -960,6 +960,18 @@
       return json;
     }
 
+    function applyDailyScanResult(res) {
+      state.dailyItems = (res && res.items) ? res.items : [];
+      state.dailyNextPageTokens = (res && res.nextPageTokens) ? res.nextPageTokens : {};
+      state.checkedDaily = new Set();
+      state.dailyItems.forEach(it => {
+        if (it.recommendedDelete && !it.protected) state.checkedDaily.add(itemKey(it));
+      });
+      document.getElementById('dailyMoreWrap').classList.toggle('hidden', !(res && res.hasMore));
+      renderErrors('dailyErrors', res && res.errors);
+      renderDailyList();
+    }
+
     async function submitPinGate() {
       const p1El = document.getElementById('pinInput1');
       const p2El = document.getElementById('pinInput2');
@@ -980,23 +992,45 @@
         return;
       }
       btn.disabled = true;
-      btn.textContent = '⏳ 확인 중...';
+      btn.textContent = '⏳ 확인 및 메일 불러오는 중...';
       setPinError('');
       try {
         if (authMem.mode === 'setup') {
           const r = await postRawApi('apiSetInitialPin', [p1], '');
           if (!r.ok) { setPinError(r.error || 'PIN 설정 실패'); return; }
           authMem.pin = p1;
+          try { localStorage.setItem('gc_pin_ready', '1'); } catch (e) {}
+          const bundle = await postRawApi('apiUnlockAndLoad', [{ days: state.dailyDays }], p1);
+          if (bundle.ok && bundle.data) {
+            initHourOptions();
+            state.bootstrap = bundle.data.bootstrap;
+            renderBootstrap();
+            applyDailyScanResult(bundle.data.daily);
+            hidePinGate();
+            return;
+          }
         } else {
-          const r = await postRawApi('apiVerifyPin', [], p1);
-          if (!r.ok) {
-            setPinError(r.error || 'PIN이 일치하지 않습니다.');
-            if (r.locked) showPinGateError('보안 잠금', r.error);
+          // 1회 왕복으로 PIN 검증 + 계정 상태 + 일일 메일 스캔을 한꺼번에 완료!
+          const bundle = await postRawApi('apiUnlockAndLoad', [{ days: state.dailyDays }], p1);
+          if (!bundle.ok) {
+            if (bundle.pinNotSet) {
+              try { localStorage.removeItem('gc_pin_ready'); } catch (e) {}
+              showPinPrompt('setup', '최초 PIN 비밀번호를 먼저 설정해 주세요.');
+              return;
+            }
+            setPinError(bundle.error || 'PIN이 일치하지 않습니다.');
+            if (bundle.locked) showPinGateError('보안 잠금', bundle.error);
             return;
           }
           authMem.pin = p1;
+          try { localStorage.setItem('gc_pin_ready', '1'); } catch (e) {}
+          initHourOptions();
+          state.bootstrap = bundle.data.bootstrap;
+          renderBootstrap();
+          applyDailyScanResult(bundle.data.daily);
+          hidePinGate();
+          return;
         }
-        btn.textContent = '✅ 잠금 해제 완료!';
         hidePinGate();
         await loadDashboardData();
       } catch (e) {
@@ -1109,6 +1143,14 @@
         return;
       }
 
+      // 이미 PIN이 설정된 기기라면 서버 대기 없이 0초 만에 바로 PIN 입력창 표시!
+      let pinReady = false;
+      try { pinReady = localStorage.getItem('gc_pin_ready') === '1'; } catch (e) {}
+      if (pinReady) {
+        showPinPrompt('verify');
+        return;
+      }
+
       try {
         const st = await postRawApi('apiPinStatus', [], '');
         if (!st.ok) {
@@ -1122,6 +1164,7 @@
         if (st.data && !st.data.pinConfigured) {
           showPinPrompt('setup');
         } else {
+          try { localStorage.setItem('gc_pin_ready', '1'); } catch (e) {}
           showPinPrompt('verify');
         }
       } catch (e) {
